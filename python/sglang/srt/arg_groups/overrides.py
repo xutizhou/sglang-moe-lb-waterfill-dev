@@ -1587,7 +1587,7 @@ def _a2a_backend_overrides(view: Any) -> dict:
     from sglang.srt.eplb.moe_load_balancer_glue import get_moe_load_balancer_pipeline
 
     pipeline = get_moe_load_balancer_pipeline(view.moe_load_balancer_algorithm)
-    if pipeline is not None and pipeline.capabilities.requires_deepep:
+    if pipeline is not None and pipeline.capabilities.requires_deepep and moe_a2a_backend != "megamoe":
         moe_a2a_backend = "deepep"
     if view.enable_waterfill and moe_a2a_backend not in ("deepep", "megamoe"):
         logger.warning(
