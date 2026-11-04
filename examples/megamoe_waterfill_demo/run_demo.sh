@@ -1,8 +1,8 @@
 #!/bin/bash
 # MegaMoE (DeepGEMM SM90 FP8) + Waterfill demo: DeepSeek-V3 FP8 decode, one H20 node, attn-DP8 + EP8.
 #
-#   EVENMOE=/path/evenmoe DG=/path/DeepGEMM bash run_demo.sh            # default arm matrix, 1 round
-#   ARMS="static_fix twf_fix" ROUNDS=2 EVENMOE=... DG=... bash run_demo.sh
+#   bash setup.sh && bash run_demo.sh                 # default arm matrix, 1 round (~50 min)
+#   ARMS="static_fix twf_fix" ROUNDS=2 bash run_demo.sh
 #
 # Arm name = [eplb_]<lb>_<kernel>
 #   eplb_ prefix : EPLB placement (data/placement_eplb_gsm8k_ep8.json), otherwise identity placement (= no EPLB)
@@ -12,9 +12,14 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 SGL=${SGL:-$(cd "$HERE/../.." && pwd)}                        # this SGLang checkout (branch demo/megamoe-tile-waterfill)
-EVENMOE=${EVENMOE:?set EVENMOE to the evenmoe checkout (branch demo/megamoe-tile-waterfill-base)}
-DG=${DG:?set DG to the DeepGEMM checkout (branch demo/sm90-megamoe-waterfill)}
-OVERLAY=${OVERLAY:-/raid/xutingz/decode_lb_20261022_19955594}  # research overlay: torch 2.14.1+cu130, torchvision 0.29.1, sglang-kernel 0.4.10
+ROOT=$(cd "$SGL/.." && pwd)                                     # setup.sh clones DeepGEMM / evenmoe here
+EVENMOE=${EVENMOE:-$ROOT/evenmoe}                               # branch demo/megamoe-tile-waterfill-base
+DG=${DG:-$ROOT/DeepGEMM}                                        # branch demo/sm90-megamoe-waterfill
+if [ -z "${OVERLAY:-}" ]; then                                  # torch 2.14.1 / torchvision 0.29.1 / sglang-kernel 0.4.10 (setup.sh)
+  OVERLAY=$ROOT/overlay
+  [ -d /raid/xutingz/decode_lb_20261022_19955594/site_torch_2141 ] && OVERLAY=/raid/xutingz/decode_lb_20261022_19955594
+fi
+for d in "$EVENMOE/src/evenmoe" "$DG/sgl_deep_gemm" "$OVERLAY/site_torch_2141/torch"; do [ -d "$d" ] || { echo "missing $d (run setup.sh)"; exit 1; }; done
 MODEL=${MODEL:-/raid/xutingz/models/DeepSeek-V3}
 IMAGE=${IMAGE:-lmsysorg/sglang:v0.5.21}
 PORT=${PORT:-29280}
@@ -50,15 +55,20 @@ serve() {  # ARM RUN
   local MNT=()
   [ $FIX = 1 ] && MNT=(-v $DG/sgl_deep_gemm/__init__.py:$SITE/__init__.py:ro
                        -v $DG/deep_gemm/include/deep_gemm/scheduler/mega_moe.cuh:$SITE/include/deep_gemm/scheduler/mega_moe.cuh:ro)
+  # The DeepEP overlay (overlay3521) is not used by MegaMoE; it is mounted only when present, to match the measured environment.
+  local PYP=/sgl/python:/evenmoe/src:/research/site_torch_2141:/research/site_vision_0291:/research/site_sglang_kernel_0410
+  local LDP=/research/site_torch_2141/torch/lib:/usr/local/cuda/lib64 EXTRA=() DEV=()
+  if [ -d $OVERLAY/overlay3521/site_deepep_pr483_nvshmem3521_rcfix_v1 ]; then
+    PYP=$PYP:$O/site_deepep_pr483_nvshmem3521_rcfix_v1; LDP=$O/site_nvshmem_3_5_21/nvidia/nvshmem/lib:$LDP
+    EXTRA=(-e LD_PRELOAD=$O/site_nvshmem_3_5_21/nvidia/nvshmem/lib/libnvshmem_host.so.3)
+  fi
+  for d in /dev/infiniband /dev/gdrdrv; do [ -e $d ] && DEV+=(--device=$d); done
   mkdir -p "$OUT/$RUN"; chmod 777 "$OUT/$RUN"
-  docker run -d --name demo_$RUN --gpus all --network host --shm-size 16g --ulimit memlock=-1 \
-    --device=/dev/infiniband --device=/dev/gdrdrv \
+  docker run -d --name demo_$RUN --gpus all --network host --shm-size 16g --ulimit memlock=-1 "${DEV[@]}" \
     -v $OVERLAY:/research -v $SGL:/sgl -v $EVENMOE:/evenmoe -v $HERE/data:/data:ro -v $OUT:/out -v $MODEL:$MODEL:ro "${MNT[@]}" \
-    -e PYTHONPATH=/sgl/python:/evenmoe/src:/research/site_torch_2141:/research/site_vision_0291:/research/site_sglang_kernel_0410:$O/site_deepep_pr483_nvshmem3521_rcfix_v1 \
-    -e LD_LIBRARY_PATH=$O/site_nvshmem_3_5_21/nvidia/nvshmem/lib:/research/site_torch_2141/torch/lib:/usr/local/cuda/lib64 \
-    -e LD_PRELOAD=$O/site_nvshmem_3_5_21/nvidia/nvshmem/lib/libnvshmem_host.so.3 \
+    -e PYTHONPATH=$PYP -e LD_LIBRARY_PATH=$LDP "${EXTRA[@]}" \
     -e NCCL_SOCKET_IFNAME=bond0 -e NCCL_DEBUG=WARN -e OMP_NUM_THREADS=1 -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
-    -e PYTHONDONTWRITEBYTECODE=1 -e HF_HOME=/research/cache/hf -e TRITON_CACHE_DIR=/out/cache/triton -e TORCH_EXTENSIONS_DIR=/out/cache/torch_ext \
+    -e PYTHONDONTWRITEBYTECODE=1 -e HF_HOME=/out/cache/hf -e TRITON_CACHE_DIR=/out/cache/triton -e TORCH_EXTENSIONS_DIR=/out/cache/torch_ext \
     -e SGLANG_JIT_DEEPGEMM_FAST_WARMUP=1 -e SGLANG_JIT_DEEPGEMM_PRECOMPILE=0 -e SGLANG_OPT_DEEPGEMM_MEGA_MOE_NUM_MAX_TOKENS_PER_RANK=2048 \
     "${ENVX[@]}" $IMAGE bash -lc "exec python -m sglang.launch_server ${ARGS[*]} > /out/$RUN/server.log 2>&1" > /dev/null
   for i in $(seq 1 120); do

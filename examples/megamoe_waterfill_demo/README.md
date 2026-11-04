@@ -105,24 +105,16 @@ DeepGEMM 的 JIT kernel 在运行时从 `include/` 编译，所以 demo 不需�
 
 ## 4. 复现
 
+完整步骤、预期输出和排错见 [`REPRODUCE.md`](REPRODUCE.md)。最短路径：
+
 ```bash
-# 在一台空闲的 8×H20 节点上（需要镜像、研究 overlay、模型，见第 2 节）
-mkdir -p /raid/$USER/mm_wf_demo && cd /raid/$USER/mm_wf_demo
 git clone -b demo/megamoe-tile-waterfill --filter=blob:none https://github.com/xutizhou/sglang-moe-lb-waterfill-dev.git sglang
-git clone -b demo/sm90-megamoe-waterfill https://github.com/xutizhou/DeepGEMM.git DeepGEMM
-git clone -b demo/megamoe-tile-waterfill-base https://github.com/xutizhou/evenmoe.git evenmoe
 cd sglang/examples/megamoe_waterfill_demo
-EVENMOE=$PWD/../../../evenmoe DG=$PWD/../../../DeepGEMM bash run_demo.sh          # 默认 5 个 arm × 1 轮，约 50 分钟
-# ARMS="static_fix twf_fix eplb_static_fix eplb_twf_fix" ROUNDS=2 ... bash run_demo.sh  # 自选 arm、2 轮交错
+bash setup.sh        # 拉 DeepGEMM/EvenMoE 固定版本、镜像；缺 overlay 时用 pip --target 现装 torch 2.14.1 等
+bash run_demo.sh     # 默认 5 个 arm × 1 轮（约 50 分钟），最后打印 ms/步表和两条差值
 ```
 
-- **arm 命名**：`[eplb_]<static|wf|twf>_<orig|fix>`。
-  - `eplb_` 前缀表示 EPLB 放置；
-  - `wf` 是原（按行）Waterfill，`twf` 是块感知 Waterfill；
-  - `orig` 用镜像自带 DeepGEMM，`fix` 挂载本 demo 的 DeepGEMM 分支。
-- **输出**：每个 arm 的 `server.log` / `bench.log` 在 `runs/<arm>_r<k>/`，最后 `summarize.py` 打印 ms/步表和两条差值。
-- **其他环境变量**：`MODEL`、`OVERLAY`、`IMAGE`、`PORT`（默认 29280）、`BATCHES`。
-- **本目录文件**：`run_demo.sh`（启动、压测、汇总）、`bench_decode.py`（固定请求的 decode 稳态 ms/步）、`summarize.py`、`data/`（gsm8k prompts、EPLB 与 identity 放置）。
+本目录文件：`setup.sh`、`run_demo.sh`（起服务 → 压测 → 汇总）、`bench_decode.py`（固定请求的 decode 稳态 ms/步）、`summarize.py`、`data/`（gsm8k prompts、EPLB 与 identity 放置）。
 
 ## 5. 限制
 
