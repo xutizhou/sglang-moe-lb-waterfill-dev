@@ -63,6 +63,24 @@ def route_topk_with_mlb(
         # Coupled placement re-plans this layer from the current batch and
         # commits it before routing reads the placement.
         refresh(layer_id, topk_output.topk_ids)
+    from sglang.srt.eplb import evenmoe_wf_fused as _wff
+
+    if _wff.enabled() and "waterfill" in getattr(moe_load_balancer.routing_pipeline, "name", "") and not any(
+        x in moe_load_balancer.routing_pipeline.name for x in ("lplb", "ultraep", "metro")
+    ):
+        from evenmoe.adapters.sglang import placement as _pa
+
+        _md = _pa._placement(context)
+        _ids, _w, _phys = _wff.route(
+            live_metadata=_md, layer_id=layer_id, ep_size=context.parallel.moe_ep_size, ep_rank=context.parallel.moe_ep_rank,
+            topk_ids=topk_output.topk_ids, topk_weights=topk_output.topk_weights, num_token_non_padded=num_token_non_padded,
+            routed_scaling_factor=routed_scaling_factor,
+        )
+        resources = context.resources
+        resources.expert_distribution_recorder.on_select_experts(topk_ids=_phys)
+        if resources.experts_capturer is not None:
+            resources.experts_capturer.capture(layer_id=layer_id, topk_indices=_phys)
+        return StandardTopKOutput(topk_weights=_w, topk_ids=_ids, router_logits=topk_output.router_logits)
     request = to_routing_request(
         context=context,
         layer_id=layer_id,
