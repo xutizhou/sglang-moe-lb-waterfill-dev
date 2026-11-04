@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import functools
+import os
 from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Optional
 
@@ -282,6 +283,11 @@ def _run_mega_routed(
     else:
         topk_ids = None
         topk_weights = None
+        if os.environ.get("EVM_WF_TWF", "0") == "1":
+            # Tile-aware Waterfill exchanges per-expert counts between all EP ranks
+            # in every MoE layer; an idle rank must still run TopK (empty) so the
+            # exchange stays in lockstep, otherwise the busy ranks time out.
+            moe.topk.empty_topk_output(hidden_states.device)
 
     return run_mega_routed_experts(
         moe.experts,
