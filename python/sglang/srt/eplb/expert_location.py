@@ -605,7 +605,15 @@ def _compute_logical_to_all_physical_map(
     # without an a2a backend, where all EP ranks must agree on the pick: this
     # collapse is per-rank, and the full candidate list is what lets the dispatch
     # spread a hot expert over its replicas. See ExpertLocationDispatchInfo.
-    if moe_ep_rank is not None and get_exec().moe.moe_a2a_backend != "none":
+    moe_config = get_exec().moe
+    if (
+        moe_ep_rank is not None
+        and moe_config.moe_a2a_backend != "none"
+        and not (
+            moe_config.moe_a2a_backend == "megamoe"
+            and moe_config.moe_load_balancer_algorithm is not None
+        )
+    ):
         num_local_gpu_physical_experts = num_physical_experts // ep_size
         prefer_same_node = _prefer_same_node_experts()
         num_gpus_per_node = (
@@ -817,7 +825,8 @@ def compute_initial_expert_location_metadata(
 ) -> Optional[ExpertLocationMetadata]:
     data = get_exec().moe.init_expert_location
     coupled = (
-        moe_load_balancer is not None and moe_load_balancer.placement_policy is not None
+        moe_load_balancer is not None
+        and moe_load_balancer.routing_pipeline.placement_policy is not None
     )
     if data == "trivial":
         if coupled:

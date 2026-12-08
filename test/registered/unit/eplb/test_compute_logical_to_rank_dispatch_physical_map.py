@@ -223,6 +223,21 @@ class TestComputeLogicalToRankDispatchPhysicalMap(CustomTestCase):
 
         self.assertEqual(logical_to_physical[0, :16, 0].tolist(), list(range(64, 80)))
 
+    def test_megamoe_evenmoe_retains_replicas_outside_the_local_rank(self):
+        with get_context().override_server_args(
+            tp_size=2,
+            ep_size=2,
+            moe_a2a_backend="megamoe",
+            moe_load_balancer_algorithm="lplb",
+        ):
+            candidates = _compute_logical_to_all_physical_map(
+                physical_to_logical_map=torch.tensor([[0, 1, 1, 0]]),
+                num_logical_experts=2,
+                ep_size=2,
+                moe_ep_rank=0,
+            )
+        self.assertEqual(candidates.tolist(), [[[0, 3], [1, 2]]])
+
 
 if __name__ == "__main__":
     unittest.main()

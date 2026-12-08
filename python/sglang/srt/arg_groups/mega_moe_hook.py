@@ -36,6 +36,13 @@ def check_mega_moe_compat(server_args: ServerArgs) -> None:
             "--enable-single-batch-overlap."
         )
     platform = get_platform()
+    if cfg.moe_load_balancer_algorithm is not None:
+        if not platform.is_sm90:
+            raise ValueError("EvenMoE with MegaMoE currently requires SM90 FP8.")
+        if cfg.enable_eplb or cfg.elastic_ep_backend is not None:
+            raise ValueError(
+                "EvenMoE with SM90 MegaMoE requires a fixed expert placement."
+            )
     if not (
         (platform.is_cuda and (platform.is_sm90 or platform.is_sm100))
         or platform.is_hip
@@ -84,6 +91,14 @@ def validate_mega_moe_token_budget_for_model(server_args: ServerArgs) -> None:
         return
     model_config = model_config_of(server_args)
     model_arch = model_config.hf_config.architectures[0]
+    if cfg.moe_load_balancer_algorithm is not None and model_arch not in (
+        "DeepseekV3ForCausalLM",
+        "DeepseekV4ForCausalLM",
+    ):
+        # The supported DeepSeek blocks enter EvenMoE routing on empty EP ranks.
+        raise ValueError(
+            "Fixed-placement EvenMoE with SM90 MegaMoE requires DeepSeek-V3 or DeepSeek-V4."
+        )
     if mega_moe_needs_token_budget(
         model_arch, model_config.hf_quant_config, cfg.quantization
     ):

@@ -32,9 +32,19 @@ def vision_topk(
     if expert_location_dispatch_info is None:
         expert_location_dispatch_info = dispatch_info
     config = moe.topk.topk_config
-    logits, correction_bias = transform_select_experts_inputs(
-        logits, moe.gate.e_score_correction_bias, expert_location_dispatch_info
-    )
+    use_mega_moe = get_moe_a2a_backend().is_megamoe()
+    route_with_mlb = use_mega_moe and moe.topk.moe_load_balancer is not None
+    correction_bias = moe.gate.e_score_correction_bias
+    if route_with_mlb:
+        # Keep logical IDs for the same post-TopK routing used by the text gate.
+        expert_location_dispatch_info = None
+        logits, correction_bias = moe.topk.moe_load_balancer.transform_topk_inputs(
+            logits, correction_bias
+        )
+    else:
+        logits, correction_bias = transform_select_experts_inputs(
+            logits, correction_bias, expert_location_dispatch_info
+        )
     correction_bias_vl = moe.gate.e_score_correction_bias_vl
     if (
         expert_location_dispatch_info is not None
@@ -42,7 +52,6 @@ def vision_topk(
     ):
         correction_bias_vl = torch.zeros_like(correction_bias_vl)
     num_shared_topk_slots = config.num_shared_topk_slots
-    use_mega_moe = get_moe_a2a_backend().is_megamoe()
     if is_cuda():
         from sglang.kernels.ops.moe.moe_fused_gate import moe_fused_gate
 
@@ -86,10 +95,16 @@ def vision_topk(
             num_token_non_padded,
             expert_location_dispatch_info,
             padded_rows_masked=True,
+            defer_expert_recording=route_with_mlb,
         )
         if packed_topk is not None:
             return StandardTopKOutputPacked(weights, indices, logits, packed_topk)
-        return StandardTopKOutput(weights, indices, logits)
+        output = StandardTopKOutput(weights, indices, logits)
+        if route_with_mlb:
+            return moe.topk._apply_moe_load_balancer(
+                output, logits.shape[0], num_token_non_padded=num_token_non_padded
+            )
+        return output
     scores = F.softplus(logits.float()).sqrt()
     if input_ids is None:
         bias = correction_bias
@@ -138,6 +153,7 @@ def _finish_vision_topk(
     num_token_non_padded,
     expert_location_dispatch_info,
     padded_rows_masked=False,
+    defer_expert_recording=False,
 ):
     config = moe.topk.topk_config
     use_mega_moe = get_moe_a2a_backend().is_megamoe()
@@ -160,8 +176,9 @@ def _finish_vision_topk(
         num_token_non_padded=num_token_non_padded,
         expert_location_dispatch_info=expert_location_dispatch_info,
         padded_rows_masked=padded_rows_masked,
+        defer_expert_recording=defer_expert_recording,
     )
-    if recorder_ids is not None:
+    if recorder_ids is not None and not defer_expert_recording:
         get_global_expert_distribution_recorder().on_select_experts(
             topk_ids=recorder_ids
         )

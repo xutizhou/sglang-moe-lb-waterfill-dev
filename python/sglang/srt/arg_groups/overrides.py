@@ -1587,8 +1587,19 @@ def _a2a_backend_overrides(view: Any) -> dict:
     from sglang.srt.eplb.moe_load_balancer_glue import get_moe_load_balancer_pipeline
 
     pipeline = get_moe_load_balancer_pipeline(view.moe_load_balancer_algorithm)
-    if pipeline is not None and pipeline.capabilities.requires_deepep:
-        moe_a2a_backend = "deepep"
+    if pipeline is not None:
+        from evenmoe.adapters.sglang import resolve_sglang_a2a_backend
+
+        moe_a2a_backend = resolve_sglang_a2a_backend(
+            pipeline.capabilities, moe_a2a_backend
+        )
+        if moe_a2a_backend != view.moe_a2a_backend:
+            logger.warning(
+                "EvenMoE policy %s selects MoE A2A backend '%s' instead of '%s'.",
+                pipeline.name,
+                moe_a2a_backend,
+                view.moe_a2a_backend,
+            )
     if view.enable_waterfill and moe_a2a_backend not in ("deepep", "megamoe"):
         logger.warning(
             "moe_a2a_backend is overridden to 'deepep' because Waterfill "

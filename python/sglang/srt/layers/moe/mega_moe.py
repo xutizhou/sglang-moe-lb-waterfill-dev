@@ -280,6 +280,10 @@ def _run_mega_routed(
         topk_ids = topk_output.topk_ids
         topk_weights = topk_output.topk_weights
     else:
+        if _device_sm == 90 and moe.topk.moe_load_balancer is not None:
+            # Keep the routing collective ordered before MegaMoE even when
+            # this EP rank has no local tokens.
+            moe.topk.empty_topk_output(hidden_states.device)
         topk_ids = None
         topk_weights = None
 

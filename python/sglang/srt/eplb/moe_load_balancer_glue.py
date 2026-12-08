@@ -104,7 +104,15 @@ def _current_stage() -> Optional[str]:
     if forward_mode is None:
         return None
     name = getattr(forward_mode, "name", None) or str(forward_mode).upper()
-    return _FORWARD_MODE_TO_STAGE.get(name)
+    stage = _FORWARD_MODE_TO_STAGE.get(name)
+    if stage in ("decode", "idle") and get_exec().moe.moe_a2a_backend == "megamoe":
+        from sglang.srt.layers.dp_attention import get_is_extend_in_batch
+
+        # METRO's decode collective must be entered by all EP ranks. When
+        # another DP rank is prefilling, use the static rule on this rank too.
+        if get_is_extend_in_batch():
+            return "mixed"
+    return stage
 
 
 def get_configured_moe_load_balancer_pipeline():

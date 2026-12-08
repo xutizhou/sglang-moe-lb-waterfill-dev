@@ -12,7 +12,10 @@ from sglang.srt.eplb.eplb_manager import (
 from sglang.srt.eplb.expert_location import (
     ExpertLocationMetadata,
     ModelConfigForExpertLocation,
+    compute_initial_expert_location_metadata,
 )
+from sglang.srt.eplb.moe_load_balancer_glue import _current_stage
+from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
 from sglang.srt.runtime_context import get_context
 from sglang.test.ci.ci_register import register_cpu_ci
 
@@ -20,6 +23,98 @@ register_cpu_ci(est_time=1, suite="base-a-test-cpu")
 
 
 class TestEvenMoERuntimeContext(unittest.TestCase):
+    def test_fixed_megamoe_requires_a_model_with_empty_rank_routing(self):
+        from sglang.srt.arg_groups import mega_moe_hook
+
+        args = SimpleNamespace(
+            moe_a2a_backend="megamoe",
+            moe_load_balancer_algorithm="lplb",
+            encoder_only=False,
+            model_path="dummy",
+        )
+        model = SimpleNamespace(
+            hf_config=SimpleNamespace(architectures=["Qwen3MoeForCausalLM"])
+        )
+        with (
+            patch.object(mega_moe_hook, "resolving_view", return_value=args),
+            patch.object(mega_moe_hook, "validate_flydsl_decode_capacity"),
+            patch.object(mega_moe_hook, "model_config_of", return_value=model),
+            self.assertRaisesRegex(ValueError, "DeepSeek-V3 or DeepSeek-V4"),
+        ):
+            mega_moe_hook.validate_mega_moe_token_budget_for_model(args)
+
+    def test_megamoe_routes_decode_and_idle_ranks_as_mixed_during_prefill(self):
+        with get_context().override_server_args(moe_a2a_backend="megamoe"):
+            for mode in ("DECODE", "IDLE"):
+                with (
+                    self.subTest(mode=mode),
+                    forward_context(
+                        ForwardContext(attn_backend=None, forward_mode=mode)
+                    ),
+                    patch(
+                        "sglang.srt.layers.dp_attention.get_is_extend_in_batch",
+                        return_value=True,
+                    ) as extend_in_batch,
+                ):
+                    self.assertEqual(_current_stage(), "mixed")
+                    extend_in_batch.return_value = False
+                    self.assertEqual(_current_stage(), mode.lower())
+
+    def test_fixed_mapping_is_allowed_with_a_separate_l1_policy(self):
+        mlb = SimpleNamespace(
+            placement_policy="auto",
+            routing_pipeline=SimpleNamespace(placement_policy=None),
+        )
+        model_config = object()
+        with (
+            get_context().override_server_args(
+                init_expert_location='{"physical_to_logical_map": [[0, 1, 0, 1]]}'
+            ),
+            patch.object(ExpertLocationMetadata, "init_by_mapping") as init_by_mapping,
+        ):
+            result = compute_initial_expert_location_metadata(model_config, 0, mlb)
+        self.assertIs(result, init_by_mapping.return_value)
+        init_by_mapping.assert_called_once_with(
+            model_config, physical_to_logical_map=[[0, 1, 0, 1]], moe_ep_rank=0
+        )
+
+    def test_empty_rank_routes_before_sm90_megamoe(self):
+        import torch
+
+        from sglang.srt.layers.moe import mega_moe
+
+        calls = []
+        moe = SimpleNamespace(
+            config=SimpleNamespace(
+                hidden_size=4, moe_intermediate_size=8, num_experts_per_tok=2
+            ),
+            topk=SimpleNamespace(
+                moe_load_balancer=object(),
+                empty_topk_output=lambda device: calls.append("route"),
+            ),
+            num_fused_shared_experts=0,
+            experts=SimpleNamespace(
+                moe_runner_config=SimpleNamespace(swiglu_limit=None)
+            ),
+            routed_scaling_factor_fused_in_topk=True,
+            mega_shared_l1_weights=None,
+            mega_shared_l2_weights=None,
+        )
+        with (
+            patch.object(mega_moe, "_device_sm", 90),
+            patch.object(
+                mega_moe,
+                "run_mega_routed_experts",
+                side_effect=lambda *args, **kwargs: calls.append("dispatch"),
+            ),
+        ):
+            mega_moe._run_mega_routed(moe, torch.empty(0, 4), None, None, 0)
+            self.assertEqual(calls, ["route", "dispatch"])
+            calls.clear()
+            moe.topk.moe_load_balancer = None
+            mega_moe._run_mega_routed(moe, torch.empty(0, 4), None, None, 0)
+            self.assertEqual(calls, ["dispatch"])
+
     @unittest.skipUnless(
         importlib.util.find_spec("evenmoe"),
         "evenmoe is not installed",
