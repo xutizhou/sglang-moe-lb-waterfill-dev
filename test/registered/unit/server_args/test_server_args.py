@@ -60,10 +60,12 @@ from sglang.srt.arg_groups.moe_hook import (
     validate_deepep_v2_speculative_draft,
 )
 from sglang.srt.arg_groups.overrides import (
+    _a2a_backend_overrides,
     declare_resolution,
     max_speculative_num_draft_tokens,
     post_capture_kv_sizing_planned,
     resolution_result,
+    run_post_process_pass,
 )
 from sglang.srt.arg_groups.parallel_hook import (
     handle_context_parallelism,
@@ -2000,7 +2002,31 @@ class TestMoELoadBalancerAlgorithm(unittest.TestCase):
         server_args = ServerArgs(model_path="dummy", enable_eplb=True, ep_size=2)
         with patch.dict(sys.modules, {"evenmoe": None}):
             handle_moe_load_balancer(server_args)
+            run_post_process_pass(server_args, _a2a_backend_overrides)
         self.assertIsNone(resolution_result(server_args, "moe_load_balancer_algorithm"))
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("evenmoe"), "evenmoe is not installed"
+    )
+    def test_evenmoe_a2a_backend_resolution(self):
+        for algorithm, requested, expected in (
+            ("lplb", "none", "none"),
+            ("dynamic", "none", "none"),
+            ("waterfill", "megamoe", "megamoe"),
+            ("waterfill", "none", "deepep"),
+            ("ultraep", "flashinfer_megamoe", "flashinfer_megamoe"),
+            ("metro", "none", "deepep"),
+        ):
+            with self.subTest(algorithm=algorithm, requested=requested):
+                server_args = ServerArgs(
+                    model_path="dummy",
+                    moe_load_balancer_algorithm=algorithm,
+                    moe_a2a_backend=requested,
+                )
+                run_post_process_pass(server_args, _a2a_backend_overrides)
+                self.assertEqual(
+                    resolution_result(server_args, "moe_a2a_backend"), expected
+                )
 
     def test_flag_without_evenmoe_installed_is_a_clear_error(self):
         server_args = ServerArgs(
